@@ -1,0 +1,61 @@
+name: M2 public candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Approved synthetic issue number
+        type: string
+        required: true
+      revision:
+        description: Approved Issue title and body digest
+        type: string
+        required: true
+      base_sha:
+        description: Approved main commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read back the approved Issue and base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PILOT_ISSUE: ${{ inputs.issue }}
+          PILOT_REVISION: ${{ inputs.revision }}
+          PILOT_BASE: ${{ inputs.base_sha }}
+        run: |
+          [[ "$PILOT_ISSUE" =~ ^[1-9][0-9]*$ ]]
+          [[ "$PILOT_BASE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$PILOT_BASE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$PILOT_BASE"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PILOT_ISSUE" > "$RUNNER_TEMP/pilot-issue.json"
+          test "$(python3 -B pilot.py revision "$RUNNER_TEMP/pilot-issue.json")" = "$PILOT_REVISION"
+      - name: Apply the fixed fake agent change and verify the candidate
+        env:
+          PILOT_ISSUE: ${{ inputs.issue }}
+          PILOT_REVISION: ${{ inputs.revision }}
+        run: |
+          git config user.name "Issue Stage Public Pilot"
+          git config user.email "simulator@example.invalid"
+          git switch -c "pilot/issue-$PILOT_ISSUE"
+          python3 -B pilot.py apply "$RUNNER_TEMP/pilot-issue.json" "$PILOT_REVISION"
+          git add -- catalog.json
+          git commit -m "Add a synthetic catalog item"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = catalog.json
+          python3 -B pilot.py check
+          git bundle create "$RUNNER_TEMP/pilot.bundle" "pilot/issue-$PILOT_ISSUE"
+          printf 'PILOT_CANDIDATE=%s\n' "$(git rev-parse HEAD)"
+          printf 'PILOT_BUNDLE=%s\n' "$(base64 -w 0 "$RUNNER_TEMP/pilot.bundle")"
